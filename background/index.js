@@ -15,3 +15,4 @@ export { OAuthError, generatePKCE, generateState, setPendingOAuth, setPendingOAu
 export { OpenAICodexOAuthProvider, buildOpenAIAuthUrl, exchangeOpenAICode, refreshOpenAIToken, OPENAI_REDIRECT_URI } from './llm/openai-oauth.js';
 export { AnthropicOAuthProvider, buildAnthropicAuthUrl, exchangeAnthropicCode, refreshAnthropicToken, ANTHROPIC_REDIRECT_URI } from './llm/anthropic-oauth.js';
 export { GeminiOAuthProvider, buildGeminiAuthUrl, exchangeGeminiCode, refreshGeminiToken, GEMINI_REDIRECT_URI } from './llm/gemini-oauth.js';
+export { CaptchaSolver, createCaptchaSolver } from './captcha-solver.js';

@@ -1,6 +1,7 @@
 import { parseJSONFromText } from './llm/utils.js';
 import { StagedDecision } from './staged-decision.js';
 import { publicJevTurnError } from './jev.js';
+import { CaptchaSolver } from './captcha-solver.js';
 
 /**
  * AgentCore orchestrates the LLM reasoning loop for browser automation (v2).
@@ -40,6 +41,7 @@ export class AgentCore {
     decisionConfig = {},
     helperLlm = llm,
     onDiscovery = null,
+    captchaAutoSolve = true,
   }) {
     this._bridge = bridge;
     this._executor = executor;
@@ -48,6 +50,8 @@ export class AgentCore {
     this._decisionMode = decisionMode;
     this._onDiscovery = onDiscovery;
     this._stagedDecision = decisionMode === 'jev' ? new StagedDecision(this, decisionConfig, helperLlm) : null;
+    this._captchaSolver = captchaAutoSolve ? new CaptchaSolver({ bridge, logger: console }) : null;
+    this._captchaAutoSolve = captchaAutoSolve;
     this._maxIterations = maxIterations;
     this._useVision = useVision;
     this._onStatus = onStatus;
@@ -214,6 +218,27 @@ export class AgentCore {
       let pageState = await this._awaitAbortable(this._bridge.getPageState(tabId));
       this._url = pageState.url;
       this._title = pageState.title;
+
+      // ── Auto-solve CAPTCHA if detected ─────────────────────────────────────
+      if (this._captchaAutoSolve && this._captchaSolver) {
+        try {
+          const captchaInfo = await this._captchaSolver.hasCaptcha(tabId);
+          if (captchaInfo.hasTurnstile) {
+            this._status({ state: 'thinking', message: 'CAPTCHA detected, attempting to solve...' });
+            const solveResult = await this._captchaSolver.solve(tabId, { timeout: 15000 });
+            if (solveResult.solved) {
+              this._status({ state: 'thinking', message: `CAPTCHA solved (${solveResult.method}), continuing...` });
+              // Re-fetch page state after CAPTCHA solve
+              await this._sleep(1000);
+              pageState = await this._bridge.getPageState(tabId);
+            } else {
+              this._status({ state: 'thinking', message: `CAPTCHA solve failed: ${solveResult.reason}, will continue anyway` });
+            }
+          }
+        } catch (captchaError) {
+          console.warn('[AgentCore] CAPTCHA check failed:', captchaError.message);
+        }
+      }
 
       let screenshot = null;
       if (this._useVision && !this._stagedDecision) {
