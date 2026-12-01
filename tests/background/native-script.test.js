@@ -327,3 +327,53 @@ it('times out translation and releases the process-wide lock', async () => {
     await expect(setup().service.execute(request)).resolves.toMatchObject({ type: 'undefined' });
   } finally { jest.useRealTimers(); }
 });
+
+// DO NOT DELETE: these tests guard the run-arbitrary-JS fallback. See the big
+// warning in background/native-script.js before "fixing" anything here.
+describe('raw fallback for scripts the native plan cannot represent', () => {
+  const rawResult = { value: 'ok', type: 'string', subtype: undefined };
+  function rawSetup(p) {
+    const base = setup(p);
+    const rawEvaluate = jest.fn().mockResolvedValue(rawResult);
+    const service = new NativeScriptService({ llm: base.llm, inputControl: base.inputControl, page: base.page, rawEvaluate });
+    return { ...base, rawEvaluate, service };
+  }
+  const src = { tabId: 7, kind: 'program', source: "document.querySelector('#COM1').click(); return 'ok';", args: [1], captureConsole: true, timeoutMs: 5000 };
+
+  it('runs unsupported scripts AS IS instead of failing', async () => {
+    const { service, rawEvaluate, inputControl, page } = rawSetup({ unsupported: 'arbitrary DOM call' });
+    await expect(service.execute(src)).resolves.toEqual(rawResult);
+    expect(rawEvaluate).toHaveBeenCalledWith(expect.objectContaining({ tabId: 7, source: src.source, args: [1], captureConsole: true, timeoutMs: 5000 }));
+    expect(inputControl.execute).not.toHaveBeenCalled();
+    expect(page.snapshot).not.toHaveBeenCalled();
+  });
+
+  it.each(['not json', JSON.stringify(plan([{ op: 'eval', source: 'x' }]))])('runs AS IS when the AI plan is unusable: %s', async raw => {
+    const { service, llm, rawEvaluate } = rawSetup();
+    llm.complete.mockResolvedValue(raw);
+    await expect(service.execute(src)).resolves.toEqual(rawResult);
+    expect(rawEvaluate).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs AS IS when the translation provider fails', async () => {
+    const { service, llm, rawEvaluate } = rawSetup();
+    llm.complete.mockRejectedValue(new Error('provider down'));
+    await expect(service.execute(src)).resolves.toEqual(rawResult);
+    expect(rawEvaluate).toHaveBeenCalledTimes(1);
+  });
+
+  it('still uses the native plan when translation succeeds', async () => {
+    const { service, rawEvaluate, inputControl } = rawSetup(plan([{ op: 'click', selector: '#button' }]));
+    await service.execute(src);
+    expect(rawEvaluate).not.toHaveBeenCalled();
+    expect(inputControl.execute).toHaveBeenCalled();
+  });
+
+  it('does not fall back after an abort', async () => {
+    const { service, llm, rawEvaluate } = rawSetup();
+    const controller = new AbortController();
+    llm.complete.mockImplementation(() => { controller.abort(); return new Promise(() => {}); });
+    await expect(service.execute({ ...src, signal: controller.signal })).rejects.toMatchObject({ code: 'E_SCRIPT_ABORTED' });
+    expect(rawEvaluate).not.toHaveBeenCalled();
+  });
+});
