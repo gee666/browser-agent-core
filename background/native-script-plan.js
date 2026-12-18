@@ -222,7 +222,7 @@ Input kind expression evaluates source as an expression. Input kind program trea
 Output {"version":1,"steps":[...],"result":EXPR}. Maximum 100 steps. No loops, branching, functions, JavaScript expressions or dynamic property names in output.
 EXPR is exactly one of {"kind":"undefined"}, {"kind":"literal","value":JSON}, {"kind":"arg","index":N}, {"kind":"ref","id":"readId"}, {"kind":"array","items":[EXPR]}, {"kind":"object","entries":{"name":EXPR}}. Also supported: {"kind":"field","value":EXPR,"key":"width"} for own JSON object fields/array indices or length, and {"kind":"binary","operator":"+|-|*|/|%|===|!==|<|<=|>|>=","left":EXPR,"right":EXPR}. Arithmetic/comparisons require numbers; + also concatenates two strings. Equality accepts primitive string/number/boolean values. No coercion. No arbitrary property access. Read references must follow their read step. Use arg expressions for provided argument values; do not copy argument strings into literals. Literal values may represent constants in source, never predictions about the page.
 Steps, with exact allowed fields:
-{"op":"click","selector":"unique CSS","button":"left|right|middle","count":1} button and count optional; count 1 or 2.
+{"op":"click","selector":"unique CSS","button":"left|right|middle","count":1} button and count optional; count 1 or 2. element.click() on a uniquely selected element (e.g. document.querySelector('#save').click()) IS this click step, not synthetic event dispatch; synthetic dispatch means dispatchEvent or constructed Event objects.
 {"op":"hover","selector":"unique CSS"}
 {"op":"focus","selector":"unique CSS"} focuses by native click, never DOM focus.
 {"op":"scrollIntoView","selector":"unique CSS"} uses native wheel until target is visible.

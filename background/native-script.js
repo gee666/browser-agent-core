@@ -240,7 +240,9 @@ export class NativeScriptService {
       if (controller.signal.aborted) throw cancelError;
       if (error instanceof NativeScriptError) throw error;
       // Native/Chrome/provider errors propagate as failures, never as a retry or fallback.
-      const wrapped = new NativeScriptError('E_SCRIPT_EXECUTION', 'Native script translation or execution failed');
+      // Keep the cause in the message: callers across the bridge only receive code + message.
+      const reason = error instanceof Error ? error.message : String(error);
+      const wrapped = new NativeScriptError('E_SCRIPT_EXECUTION', `Native script execution failed: ${reason}`);
       wrapped.cause = error;
       throw wrapped;
     } finally {
