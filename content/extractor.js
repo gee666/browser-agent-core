@@ -57,10 +57,79 @@
     }, Math.max(100, Math.min(Number(timeoutMs) || 500, 1000)));
   }
 
+  // ── 0. Viewport origin ────────────────────────────────────────────────────
+
+  // Trusted pointer events report screenX/Y in screen DIPs (the units of
+  // window.screenX) and clientX/Y in CSS px of the zoomed page, so
+  //   event.screenX = originDip + event.clientX * zoom.
+  // Page zoom is not exposed to pages; it is measured as screen/client travel
+  // between two events under unchanged window geometry. The origin is reported
+  // as originDip / zoom, which makes the host's
+  //   (viewportScreenX + x) * devicePixelRatio
+  // exact because devicePixelRatio = device scale factor * zoom. Any geometry
+  // change (window move/resize, side panel, zoom, display scale) invalidates it.
+  // One tracker per isolated world: inspectScriptPage reads it too, and the
+  // guard keeps re-injection from adding listeners.
+  var VIEWPORT_ORIGIN_MIN_TRAVEL = 20;
+
+  function createViewportOriginTracker() {
+    var anchor = null;
+    var zoom = 0;
+    var zoomTravel = 0;
+    var origin = null;
+
+    function geometry() {
+      return [window.screenX, window.screenY, window.outerWidth, window.outerHeight,
+        window.innerWidth, window.innerHeight, window.devicePixelRatio].join();
+    }
+
+    function record(event) {
+      if (!event.isTrusted) return;
+      var key = geometry();
+      if (!anchor || anchor.key !== key) {
+        anchor = { key: key, screenX: event.screenX, screenY: event.screenY, clientX: event.clientX, clientY: event.clientY };
+        zoom = 0;
+        zoomTravel = 0;
+        origin = null;
+        return;
+      }
+      var dx = event.clientX - anchor.clientX;
+      var dy = event.clientY - anchor.clientY;
+      var travel = Math.max(Math.abs(dx), Math.abs(dy));
+      // Keep the estimate from the longest travel: it is the most precise.
+      if (travel >= VIEWPORT_ORIGIN_MIN_TRAVEL && travel > zoomTravel) {
+        var measured = Math.abs(dx) >= Math.abs(dy)
+          ? (event.screenX - anchor.screenX) / dx
+          : (event.screenY - anchor.screenY) / dy;
+        if (Number.isFinite(measured) && measured > 0) {
+          zoom = measured;
+          zoomTravel = travel;
+        }
+      }
+      if (zoom > 0) {
+        origin = { key: key, x: event.screenX / zoom - event.clientX, y: event.screenY / zoom - event.clientY };
+      }
+    }
+
+    ['pointermove', 'pointerdown', 'pointerup'].forEach(function (type) {
+      window.addEventListener(type, record, { capture: true, passive: true });
+    });
+
+    return {
+      read: function () {
+        if (!origin || origin.key !== geometry()) return null;
+        return { viewportScreenX: origin.x, viewportScreenY: origin.y };
+      },
+    };
+  }
+
+  var viewportOrigin = window.__browserAgentViewportOrigin ||
+    (window.__browserAgentViewportOrigin = createViewportOriginTracker());
+
   // ── 1. getBrowserContext ──────────────────────────────────────────────────
 
   function getBrowserContext() {
-    return {
+    return Object.assign({
       screenX: window.screenX,
       screenY: window.screenY,
       outerHeight: window.outerHeight,
@@ -70,7 +139,7 @@
       devicePixelRatio: window.devicePixelRatio,
       scrollX: window.scrollX,
       scrollY: window.scrollY,
-    };
+    }, viewportOrigin.read());
   }
 
   // ── 2. isVisible ─────────────────────────────────────────────────────────

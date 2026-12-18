@@ -10,6 +10,8 @@ export function inspectScriptPage(request) {
     outerHeight: window.outerHeight, innerHeight: window.innerHeight,
     outerWidth: window.outerWidth, innerWidth: window.innerWidth,
     devicePixelRatio: window.devicePixelRatio, scrollX: window.scrollX, scrollY: window.scrollY,
+    // Measured origin from the content script's tracker in this isolated world, when valid.
+    ...window.__browserAgentViewportOrigin?.read(),
   };
   const width = window.innerWidth;
   const height = window.innerHeight;

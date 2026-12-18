@@ -23,6 +23,7 @@ const VISIBLE_RECT = {
 };
 
 let messageHandler;
+let recordPointer;
 
 beforeAll(() => {
   Object.defineProperty(window, 'innerWidth',  { value: 1024, writable: true, configurable: true });
@@ -41,7 +42,10 @@ beforeAll(() => {
     };
   }
 
+  const addWindowListener = jest.spyOn(window, 'addEventListener');
   loadExtractor();
+  recordPointer = addWindowListener.mock.calls.find(([type]) => type === 'pointermove')[1];
+  addWindowListener.mockRestore();
   messageHandler = chrome.runtime.onMessage.addListener.mock.calls[0][0];
 });
 
@@ -426,4 +430,60 @@ describe('extractor', () => {
     expect(icon.text).toBe('icon-info-circle');
   });
 
+});
+
+describe('viewport origin', () => {
+  const pointer = (screenX, screenY, clientX, clientY, isTrusted = true) => ({ isTrusted, screenX, screenY, clientX, clientY });
+  const setWindow = (key, value) => Object.defineProperty(window, key, { value, writable: true, configurable: true });
+  const origin = () => {
+    const { viewportScreenX, viewportScreenY } = getPageState().context;
+    return viewportScreenX === undefined && viewportScreenY === undefined ? null : [viewportScreenX, viewportScreenY];
+  };
+
+  beforeEach(() => {
+    setWindow('screenX', 0);
+    setWindow('devicePixelRatio', 1);
+    recordPointer(pointer(0, 0, 0, 0)); // geometry change resets the anchor
+    setWindow('screenX', 10);
+  });
+
+  test('test_origin_is_sent_only_after_enough_trusted_pointer_travel', () => {
+    recordPointer(pointer(866, 637, 800, 500));
+    expect(origin()).toBeNull();
+    recordPointer(pointer(876, 637, 810, 500));
+    expect(origin()).toBeNull();
+    recordPointer(pointer(906, 667, 840, 530, false));
+    expect(origin()).toBeNull();
+    recordPointer(pointer(896, 637, 830, 500));
+    expect(origin()).toEqual([66, 137]);
+  });
+
+  test('test_origin_is_reported_in_zoomed_css_px', () => {
+    // 125% page zoom: client travel 160 CSS px for 200 screen DIPs, origin (56, 137) DIPs.
+    setWindow('devicePixelRatio', 1.25);
+    recordPointer(pointer(856, 637, 640, 400));
+    recordPointer(pointer(1056, 837, 800, 560));
+    const [x, y] = origin();
+    expect(x).toBeCloseTo(56 / 1.25, 9);
+    expect(y).toBeCloseTo(137 / 1.25, 9);
+  });
+
+  test('test_origin_is_dropped_when_window_geometry_changes', () => {
+    recordPointer(pointer(866, 637, 800, 500));
+    recordPointer(pointer(966, 737, 900, 600));
+    expect(origin()).toEqual([66, 137]);
+    setWindow('screenX', 20);
+    expect(origin()).toBeNull();
+    setWindow('screenX', 10);
+    setWindow('devicePixelRatio', 2);
+    expect(origin()).toBeNull();
+  });
+
+  test('test_reinjection_reuses_the_tracker', () => {
+    const tracker = window.__browserAgentViewportOrigin;
+    const addWindowListener = jest.spyOn(window, 'addEventListener');
+    loadExtractor();
+    expect(window.__browserAgentViewportOrigin).toBe(tracker);
+    expect(addWindowListener.mock.calls.some(([type]) => type.startsWith('pointer'))).toBe(false);
+  });
 });

@@ -37,6 +37,15 @@ it('returns explicit rectangle data and native context', () => {
   expect(inspectScriptPage({ op: 'target', selector: '#button' })).toMatchObject({ visible: true, x: 70, y: 55, width: 1000, height: 800, context: { innerWidth: 1000, innerHeight: 800 } });
 });
 
+it('adds the measured viewport origin only when the tracker has a valid one', () => {
+  window.__browserAgentViewportOrigin = { read: jest.fn().mockReturnValue({ viewportScreenX: 56, viewportScreenY: 137 }) };
+  expect(inspectScriptPage({ op: 'snapshot' }).context).toMatchObject({ viewportScreenX: 56, viewportScreenY: 137, innerWidth: 1000 });
+  window.__browserAgentViewportOrigin.read.mockReturnValue(null);
+  expect(inspectScriptPage({ op: 'snapshot' }).context).not.toHaveProperty('viewportScreenX');
+  delete window.__browserAgentViewportOrigin;
+  expect(inspectScriptPage({ op: 'snapshot' }).context).not.toHaveProperty('viewportScreenY');
+});
+
 it('returns a native viewport wheel instruction for an offscreen target without scrolling DOM', () => {
   const el = element('#button', box(20, 1800, 100, 50));
   el.scrollIntoView = jest.fn(); window.scrollTo = jest.fn();
