@@ -85,6 +85,42 @@ export class ActionExecutor {
       throw new ExecutorError('Repeated fill blocked: inspect the field before trying another action.');
     }
 
+    // One retry belongs to this fill, not to each planner iteration.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let interrupted = false;
+      try {
+        await this._replaceText(tabId, index, text, pageState);
+      } catch (error) {
+        if (error.code !== 'E_SCRIPT_TAB' || !this._inputControl.recoverFocus) throw error;
+        interrupted = true;
+      }
+      this._lastFill = key;
+      const result = await this._readTypedValueForVerification(tabId, index, text);
+      if (this._typeSucceeded(result.value, text) || (!interrupted && result.reason === 'sensitive')) return;
+      if (attempt === 1) {
+        const reason = interrupted ? 'focus lost' : result.value == null ? 'value unavailable' : 'value differs';
+        throw new ExecutorError(`Text input verification failed after 2 attempts (${reason}). Inspect the field before continuing.`);
+      }
+
+      // A popup or a re-render can change both focus and coordinates. Never
+      // replay Ctrl+A/Delete against a different field at the old position.
+      await this._inputControl.recoverFocus?.();
+      const fresh = await this._bridge.getPageState(tabId);
+      const target = fresh.elements.find(el => field?.attrs?.id
+        ? el.attrs?.id === field.attrs.id
+        : el.index === index);
+      if (!field || fresh.url !== pageState.url || !target || target.tag !== field.tag ||
+          ['name', 'type', 'role', 'aria-label', 'placeholder'].some(attr => target.attrs?.[attr] !== field.attrs?.[attr])) {
+        throw new ExecutorError('Cannot retry typing: the original field changed or disappeared.');
+      }
+      index = target.index;
+      pageState = fresh;
+      const latest = await this._readField(tabId, index);
+      if (this._typeSucceeded(latest.value, text)) return;
+    }
+  }
+
+  async _replaceText(tabId, index, text, pageState) {
     const { x, y, pageState: freshState } = await this._getValidatedCoords(index, pageState);
     const ctx = freshState.context;
 
@@ -103,14 +139,6 @@ export class ActionExecutor {
     await this._sleep(80);
     await this._inputControl.execute('type', { text, wpm: 55 + this._rand(0, 15) }, ctx);
     await this._sleep(200);
-    this._lastFill = key;
-
-    const verification = await this._readTypedValueForVerification(tabId, index, text);
-    if (this._typeSucceeded(verification.value, text) || verification.reason === 'sensitive') return;
-    const reason = verification.value == null ? 'value unavailable' : 'value differs';
-    throw new ExecutorError(
-      `Text input verification failed (${reason}). Inspect the field; do not repeat the fill.`,
-    );
   }
 
   async _suppressUnexpectedContextMenu(tabId) {

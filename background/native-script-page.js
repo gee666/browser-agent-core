@@ -154,5 +154,6 @@ export class NativeScriptPageBridge {
     if (tabs?.length !== 1 || tabs[0].id !== tabId) fail('E_SCRIPT_TAB', 'Native input requires the target tab to be active');
     const window = await chrome.windows.get(tabs[0].windowId);
     if (!window?.focused) fail('E_SCRIPT_TAB', 'Native input requires the target Chrome window to be focused');
+    return tabs[0].windowId;
   }
 }

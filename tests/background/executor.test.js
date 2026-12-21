@@ -317,12 +317,47 @@ describe('ActionExecutor v2', () => {
     expect(inputCalls().filter(c => c[0] === 'press_key')).toHaveLength(1);
   });
 
-  test.each(['', 'wrong', null])('does not clear and retype on failed verification: %p', async value => {
+  test.each(['', 'wrong', null])('retries failed verification once across planner steps: %p', async value => {
     mockBridge.getElementValue.mockResolvedValue(value);
     const executor = makeExecutor();
     const fill = { type: { index: 0, text: 'hello' } };
     await expect(executor.execute(fill, defaultPageState)).rejects.toThrow(/verification failed/);
     await expect(executor.execute(fill, defaultPageState)).rejects.toThrow(/Repeated fill blocked/);
+    expect(inputCalls().filter(c => c[0] === 'type')).toHaveLength(2);
+  });
+
+  test('an interrupted native fill restores focus and retries the partial value', async () => {
+    const executor = makeExecutor();
+    mockInputControl.recoverFocus = jest.fn();
+    let value = '';
+    mockBridge.getElementValue.mockReset().mockImplementation(async () => value);
+    mockInputControl.execute.mockImplementation(async command => {
+      if (command !== 'type') return;
+      if (value === '') {
+        value = 'hel';
+        throw Object.assign(new Error('interrupted'), { code: 'E_SCRIPT_TAB' });
+      }
+      expect(mockInputControl.recoverFocus).toHaveBeenCalledTimes(1);
+      value = 'hello';
+    });
+    await executor.execute({ type: { index: 0, text: 'hello' } }, defaultPageState);
+    expect(value).toBe('hello');
+    expect(inputCalls().filter(c => c[0] === 'type')).toHaveLength(2);
+  });
+
+  test('rechecks before clearing on retry and preserves a late update', async () => {
+    mockBridge.getElementValue.mockReset().mockResolvedValue('hello');
+    for (let i = 0; i < 5; i++) mockBridge.getElementValue.mockResolvedValueOnce('hel');
+    await makeExecutor().execute({ type: { index: 0, text: 'hello' } }, defaultPageState);
+    expect(mockBridge.getPageState).toHaveBeenCalled();
+    expect(inputCalls().filter(c => c[0] === 'type')).toHaveLength(1);
+  });
+
+  test('does not retry at stale coordinates after navigation', async () => {
+    mockBridge.getElementValue.mockResolvedValue('hel');
+    mockBridge.getPageState.mockResolvedValue({ ...defaultPageState, url: 'another page' });
+    await expect(makeExecutor().execute({ type: { index: 0, text: 'hello' } }, defaultPageState))
+      .rejects.toThrow(/field changed/);
     expect(inputCalls().filter(c => c[0] === 'type')).toHaveLength(1);
   });
 
