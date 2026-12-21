@@ -631,6 +631,19 @@ describe('AgentCore', () => {
 
   // ── loop detection tests ──────────────────────────────────────────────────────
 
+  test('repeated unverified fills stop even when the planner ignores the error', async () => {
+    const executor = createMockExecutor();
+    executor.execute.mockRejectedValue(Object.assign(new Error('cannot verify'), { name: 'ExecutorError' }));
+    const llm = makeLLM(JSON.stringify({
+      ...JSON.parse(makeClickResponse(0)), action: { type: { index: 0, text: 'violet' } },
+    }));
+    const onStatus = jest.fn();
+    const agent = new AgentCore({ bridge: createMockBridge(), executor, llm, onStatus });
+    await agent.run('fill the textbox');
+    expect(executor.execute).toHaveBeenCalledTimes(2);
+    expect(onStatus).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/Stopped repeated fill/) }));
+  });
+
   test('test_loop_detected_when_same_action_on_same_url_twice', async () => {
     const bridge = createMockBridge();
     const executor = createMockExecutor();

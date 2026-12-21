@@ -39,7 +39,7 @@ beforeEach(() => {
     scrollElementIntoView:    jest.fn().mockResolvedValue(true),
     focusElement:             jest.fn().mockResolvedValue(true),
     suppressContextMenuOnce:  jest.fn().mockResolvedValue(true),
-    getElementValue:          jest.fn().mockResolvedValue('hello'), // default: matches typed text
+    getElementValue:          jest.fn().mockResolvedValueOnce('').mockResolvedValue('hello'), // default: matches typed text
   };
   mockInputControl = { execute: jest.fn().mockResolvedValue(undefined) };
 
@@ -290,50 +290,40 @@ describe('ActionExecutor v2', () => {
     await expect(executor.execute({ type: { index: 0, text: 'hello' } }, defaultPageState)).rejects.toBe(error);
     expect(inputCommandSequence()).toEqual(['mouse_move', 'mouse_click']);
     expect(executor._sleep.mock.calls.map(([ms]) => ms)).toEqual([80]);
-    expect(mockBridge.getElementValue).not.toHaveBeenCalled();
+    expect(mockBridge.getElementValue).toHaveBeenCalledTimes(1);
   });
 
-  // _executeType: success on first attempt when value matches
-  test('test_type_succeeds_when_value_matches', async () => {
-    mockBridge.getElementValue.mockResolvedValue('hello');
-    const executor = makeExecutor();
-    await expect(executor.execute({ type: { index: 0, text: 'hello' } }, defaultPageState))
-      .resolves.not.toThrow();
-    // Only one call to 'type' (no retry)
-    const typeCalls = mockInputControl.execute.mock.calls.filter(c => c[0] === 'type');
-    expect(typeCalls).toHaveLength(1);
+  test('already filled fields are verified without clicking or clearing', async () => {
+    mockBridge.getElementValue.mockReset().mockResolvedValue('hello');
+    await makeExecutor().execute({ type: { index: 0, text: 'hello' } }, defaultPageState);
+    expect(inputCalls()).toHaveLength(0);
   });
 
-  test('test_type_retries_once_when_readable_field_is_empty', async () => {
-    mockBridge.getElementValue
-      .mockResolvedValueOnce('')
-      .mockResolvedValueOnce('')
-      .mockResolvedValueOnce('')
-      .mockResolvedValueOnce('')
-      .mockResolvedValue('hello');
+  test('polls delayed readback without rewriting, including a repeated planner step', async () => {
+    mockBridge.getElementValue.mockResolvedValueOnce('').mockResolvedValueOnce('');
     const executor = makeExecutor();
-    await expect(executor.execute({ type: { index: 0, text: 'hello' } }, defaultPageState))
-      .resolves.not.toThrow();
-    const typeCalls = mockInputControl.execute.mock.calls.filter(c => c[0] === 'type');
-    const deleteCalls = mockInputControl.execute.mock.calls.filter(c => c[0] === 'press_key' && c[1].key === 'Delete');
-    expect(typeCalls).toHaveLength(2);
-    expect(deleteCalls).toHaveLength(2);
+    const fill = { type: { index: 0, text: 'hello' } };
+    await executor.execute(fill, defaultPageState);
+    await executor.execute(fill, defaultPageState);
+    expect(inputCommandSequence()).toEqual(['mouse_move', 'mouse_click', 'press_shortcut', 'press_key', 'type']);
   });
 
-  test('test_type_fails_after_two_verified_empty_attempts', async () => {
-    mockBridge.getElementValue.mockResolvedValue('');
+  test('a transient lost read after success cannot trigger another delete', async () => {
     const executor = makeExecutor();
-    await expect(executor.execute({ type: { index: 0, text: 'hello' } }, defaultPageState))
-      .rejects.toThrow(/after 2 attempts/);
-    expect(mockInputControl.execute.mock.calls.filter(c => c[0] === 'type')).toHaveLength(2);
+    const fill = { type: { index: 0, text: 'hello' } };
+    await executor.execute(fill, defaultPageState);
+    mockBridge.getElementValue.mockResolvedValueOnce(null);
+    await executor.execute(fill, defaultPageState);
+    expect(inputCalls().filter(c => c[0] === 'press_key')).toHaveLength(1);
   });
 
-  test('test_type_retries_once_when_value_is_unavailable', async () => {
-    mockBridge.getElementValue.mockResolvedValue(null);
+  test.each(['', 'wrong', null])('does not clear and retype on failed verification: %p', async value => {
+    mockBridge.getElementValue.mockResolvedValue(value);
     const executor = makeExecutor();
-    await expect(executor.execute({ type: { index: 0, text: 'hello' } }, defaultPageState))
-      .rejects.toThrow(/value unavailable/);
-    expect(mockInputControl.execute.mock.calls.filter(c => c[0] === 'type')).toHaveLength(2);
+    const fill = { type: { index: 0, text: 'hello' } };
+    await expect(executor.execute(fill, defaultPageState)).rejects.toThrow(/verification failed/);
+    await expect(executor.execute(fill, defaultPageState)).rejects.toThrow(/Repeated fill blocked/);
+    expect(inputCalls().filter(c => c[0] === 'type')).toHaveLength(1);
   });
 
   test('test_sensitive_field_is_not_read_or_retried', async () => {
@@ -380,12 +370,13 @@ describe('ActionExecutor v2', () => {
     expect(click[1]).toEqual(expect.objectContaining({ button: 'left', count: 1, hold_ms: 40 }));
   });
 
-  // _typeSucceeded: long text partial match (first 50 chars match, >=80% length)
-  test('test_typeSucceeded_partial_long_text', () => {
+  test('rejects truncated values even when the prefix matches', () => {
     const executor = makeExecutor();
     const expected = 'A'.repeat(200);
     const actual   = 'A'.repeat(170); // 85% ≥ 80%
-    expect(executor._typeSucceeded(actual, expected)).toBe(true);
+    expect(executor._typeSucceeded(actual, expected)).toBe(false);
+    expect(executor._typeSucceeded('hello world', 'hello')).toBe(false);
+    expect(executor._typeSucceeded('hello\u00a0world', 'hello\nworld')).toBe(true);
   });
 
   // 10. unknown action name throws ExecutorError

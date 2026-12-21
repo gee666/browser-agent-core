@@ -1,4 +1,5 @@
 import { parseJSONFromText } from './llm/utils.js';
+import { textFingerprint } from './executor.js';
 import { StagedDecision } from './staged-decision.js';
 import { publicJevTurnError } from './jev.js';
 
@@ -202,6 +203,8 @@ export class AgentCore {
       await this._awaitAbortable(this._bridge.waitForPageSettle());
     }
 
+    let previousFill;
+    let consecutiveFills = 0;
     for (let stepNum = 0; stepNum < this._maxIterations; stepNum++) {
       this._iteration = stepNum;
 
@@ -343,6 +346,16 @@ export class AgentCore {
         return null;
       }
 
+      // Failed executions never enter _recentActions. Bound planner retries
+      // independently of whether the executor could verify the field.
+      const fill = action.type && JSON.stringify([pageState.url, this._actionIdentity(action)]);
+      consecutiveFills = fill && fill === previousFill ? consecutiveFills + 1 : 1;
+      previousFill = fill;
+      if (consecutiveFills > 2) {
+        this._status({ state: 'error', message: 'Stopped repeated fill of the same field without progress.' });
+        return null;
+      }
+
       if (action.done) {
         const doneMsg = action.done.message ?? '';
         if (!this._verifyDoneEnabled || (this._stagedDecision && action.done.success === false)) {
@@ -422,7 +435,10 @@ export class AgentCore {
           // Recoverable: record the failure in history so the LLM can adapt
           // (e.g. stale index, element off-screen, page changed).
           // Do NOT abort — let the agent try a different approach next step.
-          const message = this._stagedDecision ? 'Browser action failed. Inspect the updated page before retrying.' : err.message;
+          const message = this._stagedDecision
+            ? action.type ? 'Fill not confirmed. Inspect the current value; do not repeat this fill.'
+              : 'Browser action failed. Inspect the updated page before retrying.'
+            : err.message;
           histEntry.actionResult = `Action failed: ${message}`;
           this._status({ state: 'error', message });
           // continue to next iteration
@@ -490,9 +506,7 @@ export class AgentCore {
     const [name, params] = Object.entries(action)[0];
     if (!this._stagedDecision || (name !== 'type' && name !== 'select_option')) return JSON.stringify(action);
     // Keep loop detection sensitive to differing text without retaining that text.
-    let fingerprint = 2166136261;
-    for (const char of params.text) fingerprint = Math.imul(fingerprint ^ char.codePointAt(0), 16777619) >>> 0;
-    return JSON.stringify({ [name]: { index: params.index, textFingerprint: fingerprint, textLength: params.text.length } });
+    return JSON.stringify({ [name]: { index: params.index, textFingerprint: textFingerprint(params.text), textLength: params.text.length } });
   }
 
   _describeAction(action) {

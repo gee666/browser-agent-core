@@ -304,6 +304,34 @@ describe('extractor', () => {
     expect(getElementValue(wrapper.index)).toEqual({ ok: true, value: 'focused value' });
   });
 
+  test('follows a for-label to its field and reads rich text split across children', () => {
+    document.body.innerHTML = '<label for="city">City</label><input id="city" value="Rome">' +
+      '<div contenteditable><span>New</span> <b>York</b></div>';
+    const fields = getPageState().elements;
+    expect(getElementValue(fields[0].index).value).toBe('Rome');
+    expect(getElementValue(fields[2].index).value).toBe('New York');
+  });
+
+  test('reads a custom textbox with an open shadow editor before and after focus', () => {
+    document.body.innerHTML = '<div role="textbox"></div>';
+    const root = document.body.firstChild.attachShadow({ mode: 'open' });
+    root.innerHTML = '<input value="violet">';
+    const field = getPageState().elements[0];
+    expect(field.currentValue).toBe('violet');
+    root.firstChild.focus();
+    expect(getElementValue(field.index)).toEqual({ ok: true, value: 'violet' });
+    root.firstChild.type = 'password';
+    expect(getElementValue(field.index).reason).toBe('sensitive');
+  });
+
+  test('reads the replacement by id even after focus moves elsewhere', () => {
+    document.body.innerHTML = '<input id="city">';
+    const field = getPageState().elements[0];
+    document.body.innerHTML = '<input id="city" value="Rome"><input value="Paris">';
+    document.body.lastChild.focus();
+    expect(getElementValue(field.index).value).toBe('Rome');
+  });
+
   // The root cause of the Gmail-reply verification failure: the label slice
   // cap of 80 chars wiped out the evidence the reply was typed.
   test('test_long_textarea_value_is_not_truncated_at_80_chars', () => {

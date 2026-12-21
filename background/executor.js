@@ -2,6 +2,13 @@
  * ActionExecutor v2 — receives ONE semantic action object and executes it.
  */
 
+// Loop detection must not keep a copy of typed credentials.
+export function textFingerprint(text) {
+  let fingerprint = 2166136261;
+  for (const char of text) fingerprint = Math.imul(fingerprint ^ char.codePointAt(0), 16777619) >>> 0;
+  return fingerprint;
+}
+
 export class ExecutorError extends Error {
   constructor(message) {
     super(message);
@@ -50,6 +57,8 @@ export class ActionExecutor {
   // ── private action handlers ────────────────────────────────────────────────
 
   async _executeClick(index, pageState) {
+    // A separate click can submit or reset a form for a new entry.
+    this._lastFill = null;
     const { x, y, pageState: freshState } = await this._getValidatedCoords(index, pageState);
     const ctx = freshState.context;
     await this._inputControl.execute('mouse_move', { x, y, duration_ms: 350 + this._rand(0, 150) }, ctx);
@@ -61,47 +70,47 @@ export class ActionExecutor {
 
   async _executeType(index, text, pageState) {
     const tabId = await this._bridge.getActiveTabId();
-    const MAX_TYPE_ATTEMPTS = 2;
-
-    for (let attempt = 0; attempt < MAX_TYPE_ATTEMPTS; attempt++) {
-      const { x, y, pageState: freshState } = await this._getValidatedCoords(index, pageState);
-      const ctx = freshState.context;
-
-      // Only the native click positions the cursor and focuses the target.
-      await this._inputControl.execute('mouse_move', { x, y, duration_ms: 350 + this._rand(0, 150) }, ctx);
-      await this._sleep(80 + this._rand(0, 60));
-      await this._suppressUnexpectedContextMenu(tabId);
-      await this._inputControl.execute('mouse_click', { x, y, button: 'left', count: 1, hold_ms: 40 }, ctx);
-      await this._sleep(150);
-      // Preserve the focus-settling delay without issuing DOM input.
-      await this._sleep(80);
-
-      await this._inputControl.execute('press_shortcut', { keys: ['control', 'a'] }, ctx);
-      await this._sleep(80);
-      await this._inputControl.execute('press_key', { key: 'Delete' }, ctx);
-      await this._sleep(80);
-      await this._inputControl.execute('type', { text, wpm: 55 + this._rand(0, 15) }, ctx);
-      await this._sleep(200);
-
-      const verification = await this._readTypedValueForVerification(tabId, index, text);
-      const actual = verification.value;
-      if (this._typeSucceeded(actual, text) || verification.reason === 'sensitive') return;
-
-      if (attempt < MAX_TYPE_ATTEMPTS - 1) {
-        await this._sleep(250);
-        continue;
-      }
-
-      const got = actual == null
-        ? `(value unavailable: ${verification.reason || 'unknown reason'})`
-        : `"${String(actual).slice(0, 60)}${String(actual).length > 60 ? '...' : ''}"`;
-      const want = `"${text.slice(0, 60)}${text.length > 60 ? '...' : ''}"`;
-      throw new ExecutorError(
-        `Text input verification failed after ${MAX_TYPE_ATTEMPTS} attempts: ` +
-        `expected ${want} but field contains ${got}. Do not repeat the same ` +
-        `type action; inspect the current field or use a different interaction.`,
-      );
+    const field = pageState.elements?.find(el => el.index === index);
+    const key = JSON.stringify([tabId, pageState.url, field?.attrs?.id || index, text.length, textFingerprint(text)]);
+    const before = await this._readField(tabId, index);
+    // Never select and delete a value that already matches. Use the live
+    // control, not the truncated currentValue in the planner snapshot.
+    if (before.value === text) {
+      this._lastFill = key;
+      return;
     }
+    if (this._lastFill === key) {
+      const current = await this._readTypedValueForVerification(tabId, index, text);
+      if (this._typeSucceeded(current.value, text) || current.reason === 'sensitive') return;
+      throw new ExecutorError('Repeated fill blocked: inspect the field before trying another action.');
+    }
+
+    const { x, y, pageState: freshState } = await this._getValidatedCoords(index, pageState);
+    const ctx = freshState.context;
+
+    // Only the native click positions the cursor and focuses the target.
+    await this._inputControl.execute('mouse_move', { x, y, duration_ms: 350 + this._rand(0, 150) }, ctx);
+    await this._sleep(80 + this._rand(0, 60));
+    await this._suppressUnexpectedContextMenu(tabId);
+    await this._inputControl.execute('mouse_click', { x, y, button: 'left', count: 1, hold_ms: 40 }, ctx);
+    await this._sleep(150);
+    // Preserve the focus-settling delay without issuing DOM input.
+    await this._sleep(80);
+
+    await this._inputControl.execute('press_shortcut', { keys: ['control', 'a'] }, ctx);
+    await this._sleep(80);
+    await this._inputControl.execute('press_key', { key: 'Delete' }, ctx);
+    await this._sleep(80);
+    await this._inputControl.execute('type', { text, wpm: 55 + this._rand(0, 15) }, ctx);
+    await this._sleep(200);
+    this._lastFill = key;
+
+    const verification = await this._readTypedValueForVerification(tabId, index, text);
+    if (this._typeSucceeded(verification.value, text) || verification.reason === 'sensitive') return;
+    const reason = verification.value == null ? 'value unavailable' : 'value differs';
+    throw new ExecutorError(
+      `Text input verification failed (${reason}). Inspect the field; do not repeat the fill.`,
+    );
   }
 
   async _suppressUnexpectedContextMenu(tabId) {
@@ -113,33 +122,32 @@ export class ActionExecutor {
     }
   }
 
-  /**
-   * Returns true when the text we read back from the element is a close-enough
-   * match to what we typed.
-   *
-   * Exact equality is ideal, but real pages may trim whitespace, apply
-   * max-length limits, or run through autocomplete — so we also accept:
-   *   • The field value starts with the first 50 chars of the expected text, AND
-   *   • At least 80 % of the expected length was accepted.
-   *
-   * A null `actual` is not positive confirmation. The caller uses this only
-   * for readback polling, however: it deliberately does not clear and refill
-   * when a custom editor cannot expose a stable value.
-   */
+  _matchesField(actual, expected) {
+    if (actual == null) return false;
+    const normalize = value => String(value).normalize('NFC')
+      .replace(/[\u200B\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+    return normalize(actual) === normalize(expected);
+  }
+
   _typeSucceeded(actual, expected) {
-    if (actual == null) return false; // no positive confirmation — not success
-    const a = String(actual).replace(/\u200B|\u200C|\u200D|\uFEFF/g, '').trim();
-    const e = expected.replace(/\u200B|\u200C|\u200D|\uFEFF/g, '').trim();
-    if (a === e) return true;
+    if (actual == null) return false;
+    if (this._matchesField(actual, expected)) return true;
+    const a = String(actual).trim();
+    const e = expected.trim();
+    if (!e) return false;
     if (a.toLocaleLowerCase() === e.toLocaleLowerCase()) return true;
     const aDigits = a.replace(/\D/g, '');
     const eDigits = e.replace(/\D/g, '');
     if (eDigits.length >= 4 && !/[A-Za-z]/.test(a + e) && aDigits === eDigits) return true;
-    const checkLen = Math.min(e.length, 50);
-    return (
-      a.slice(0, checkLen) === e.slice(0, checkLen) &&
-      a.length >= Math.floor(e.length * 0.8)
-    );
+    return false;
+  }
+
+  async _readField(tabId, index) {
+    if (typeof this._bridge.getElementValueResult === 'function') {
+      return this._bridge.getElementValueResult(tabId, index);
+    }
+    const value = await this._bridge.getElementValue(tabId, index);
+    return { value, reason: value == null ? 'unavailable' : null };
   }
 
   async _readTypedValueForVerification(tabId, index, expected) {
@@ -151,12 +159,7 @@ export class ActionExecutor {
         await this._sleep(delays[attempt]);
       }
 
-      if (typeof this._bridge.getElementValueResult === 'function') {
-        result = await this._bridge.getElementValueResult(tabId, index);
-      } else {
-        const value = await this._bridge.getElementValue(tabId, index);
-        result = { ok: value != null, value, reason: value == null ? 'unavailable' : null };
-      }
+      result = await this._readField(tabId, index);
       if (this._typeSucceeded(result?.value, expected) || result?.reason === 'sensitive') {
         return result;
       }
@@ -203,6 +206,7 @@ export class ActionExecutor {
   }
 
   async _executeNavigate(url) {
+    this._lastFill = null;
     await this._bridge.navigate(url);
     await this._bridge.waitForPageSettle();
   }

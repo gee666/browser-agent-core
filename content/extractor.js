@@ -215,7 +215,7 @@
     if (role && INTERACTIVE_ROLES.indexOf(role) !== -1) return true;
 
     // contenteditable
-    if (el.getAttribute('contenteditable') === 'true' ||
+    if (el.getAttribute('contenteditable') === '' || el.getAttribute('contenteditable') === 'true' ||
         el.getAttribute('contenteditable') === 'plaintext-only') return true;
 
     // Keyboard-focusable custom controls. React/Grafana often implement
@@ -307,7 +307,7 @@
         type !== 'reset' && type !== 'checkbox' && type !== 'radio' && type !== 'file';
     }
     if (tag === 'TEXTAREA') return true;
-    return !!el.isContentEditable || el.getAttribute('contenteditable') === 'true' ||
+    return !!el.isContentEditable || el.getAttribute('contenteditable') === '' || el.getAttribute('contenteditable') === 'true' ||
       el.getAttribute('contenteditable') === 'plaintext-only';
   }
 
@@ -316,18 +316,28 @@
   // clicked element, so always resolve it to the control that actually owns
   // the typed value before reporting or verifying that value.
   function resolveEditableControl(el) {
-    if (isEditableControl(el)) return el;
     if (!el || el.nodeType !== 1) return null;
+    if (isEditableControl(el)) {
+      // A clicked span inherits editability but only contains part of the value.
+      while (el.isContentEditable && el.parentElement && el.parentElement.isContentEditable) {
+        el = el.parentElement;
+      }
+      return el;
+    }
 
-    var active = document.activeElement;
-    if (active && active !== el && el.contains(active) && isEditableControl(active)) {
-      return active;
+    if (el.tagName === 'LABEL' && isEditableControl(el.control)) return el.control;
+    var active = el.getRootNode().activeElement;
+    if (active && el.contains(active)) {
+      while (active.shadowRoot && active.shadowRoot.activeElement) {
+        active = active.shadowRoot.activeElement;
+      }
+      if (isEditableControl(active)) return resolveEditableControl(active);
     }
 
     var candidates;
     try {
-      candidates = el.querySelectorAll(
-        'input:not([type="hidden"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]), textarea, [contenteditable="true"], [contenteditable="plaintext-only"]'
+      candidates = (el.shadowRoot || el).querySelectorAll(
+        'input:not([type="hidden"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]), textarea, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]'
       );
     } catch (_) {
       return null;
@@ -752,8 +762,11 @@
       // React editors may replace the indexed wrapper while preserving focus
       // on the replacement control. Prefer that live focused control rather
       // than declaring the value unreadable or rebuilding unstable indices.
-      if (!vel || !vel.isConnected) {
-        vel = isEditableControl(document.activeElement) ? document.activeElement : null;
+      if (vel && !vel.isConnected) {
+        var replacement = vel.id && document.getElementById(vel.id);
+        var focused = document.activeElement;
+        var sameField = focused && (vel.name ? vel.name === focused.name : !vel.id);
+        vel = replacement || (sameField && isEditableControl(focused) ? focused : null);
       }
       if (!vel) {
         sendResponse({ ok: false, value: null, reason: 'not found' });
